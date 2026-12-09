@@ -73,23 +73,36 @@ model is unreliable with it: thinking off, it made 2 of 3 tool calls correctly a
 - **New ZIMs need a pod restart.** Zimi registers files from its own downloader live, but files that
   appear from outside (the download Job) only at startup:
   `kubectl rollout restart deployment/zimi -n docs`.
-- **`fsGroupChangePolicy: OnRootMismatch`** keeps Kubernetes from re-owning 176GB on NFS at every start.
+- **`fsGroupChangePolicy: OnRootMismatch`** keeps Kubernetes from re-owning ~485GB on NFS at every start.
 
 ## Library content
 
-15 ZIMs, ~215 GB, as of 2026-11-24. All of them are listed in `download-job.yaml` (`FILES`, as
+24 ZIMs, ~485 GB, as of 2026-12-09. All of them are listed in `download-job.yaml` (`FILES`, as
 `dir/file.zim` under https://download.kiwix.org/zim/), so a lost library comes back the same.
 
 | ZIM | Size | Kiwix dir |
 |---|---|---|
+| `gutenberg_en_all_2025-11` | 221.3 GB | `gutenberg/` |
 | `wikipedia_en_all_maxi_2026-08` | 127.4 GB | `wikipedia/` |
 | `wikipedia_de_all_maxi_2026-10` | 48.6 GB | `wikipedia/` |
 | `maps_en_europe_2026-08` | 26.7 GB | `maps/` |
+| `gotquestions.org_en_all_2026-07` | 15.2 GB | `zimit/` |
+| `gutenberg_en_lcc-pr_2026-11a` | 13.0 GB | `gutenberg/` (repo lists `2026-03`) |
+| `gutenberg_en_lcc-ps_2026-11a` | 11.6 GB | `gutenberg/` (repo lists `2026-03`) |
+| `gutenberg_de_all_2026-11e` | 7.3 GB | `gutenberg/` (repo lists `2026-01`) |
 | `gutenberg_en_top_2026-11` | 7.3 GB | `community/` |
 | `mdwiki_en_all_maxi_2025-11` | 2.3 GB | `other/` |
 | `medlineplus.gov_en_all_2025-01` | 1.9 GB | `zimit/` |
-| `quickguidesformedicine_en_all_2026-06` | 0.5 GB | `videos/` |
-| 8 small ones (CDC, Stack Exchange, LibrePathology, NHS medicines, …) | < 0.2 GB each | `zimit/`, `other/`, `stack_exchange/`, `community/` |
+| `quickguidesformedicine_en_all_2026-11` | 0.5 GB | `videos/` |
+| `datascience.stackexchange.com_en_all_2026-10` | 0.3 GB | `stack_exchange/` |
+| 11 small ones (AI + GenAI Stack Exchange, CDC, opsecbible, LibrePathology, NHS medicines, …) | < 0.2 GB each | `zimit/`, `other/`, `stack_exchange/`, `community/` |
+
+The three Gutenberg dumps on disk (`2026-11e`/`2026-11a`) are no longer on the mirror, so `FILES` lists
+the newest ones that are. A recovery run fetches those, and auto-update moves them on. Every `FILES`
+entry must exist on the mirror: `sh -e` stops the run at the first 404.
+
+`gutenberg_en_all` already contains `top`, `lcc-pr` and `lcc-ps` (~32 GB of duplicates). Whether to
+drop the subsets is not decided yet.
 
 Zimi also ships two built-in ZIMs (games, almanac).
 

@@ -1,7 +1,7 @@
 # Zimi ZIM download Job
-# ADR-023 - Seeds the library: every ZIM installed as of 2026-11-24 (~215GB), so a lost library
-# volume comes back the same. EN + DE Wikipedia were the initial load; the rest Tom added through
-# Zimi's Manage pages and were copied here afterwards.
+# ADR-023 - Seeds the library: every ZIM installed as of 2026-12-09 (24 files, ~485GB), so a lost
+# library volume comes back the same. EN + DE Wikipedia were the initial load; the rest Tom added
+# through Zimi's Manage pages and were copied here afterwards.
 #
 # Zimi auto-updates the library daily (Manage setting, /config/auto_update.json), so the files on
 # disk move ahead of the names below. That is fine: a ZIM counts as present when ANY dump of it is
@@ -61,6 +61,10 @@ spec:
             - name: BASE_URL
               value: https://download.kiwix.org/zim
             # "dir/file.zim", one per line. Smallest last is not required: each file is independent.
+            # No comments inside the list: every word in it is read as an entry.
+            # Every entry must exist on the mirror, or the run stops there. The three Gutenberg
+            # de_all / lcc-pr / lcc-ps entries are older than the dumps on disk (2026-11e/11a, no
+            # longer on the mirror); a recovery run fetches these and auto-update moves them on.
             - name: FILES
               value: |
                 wikipedia/wikipedia_de_all_maxi_2026-10.zim
@@ -78,6 +82,15 @@ spec:
                 other/zimgit-medicine_en_2024-08.zim
                 zimit/irp.fas.org_en_military-medicine_2026-10.zim
                 zimit/nhs.uk_en_medicines_2026-09b.zim
+                stack_exchange/genai.stackexchange.com_en_all_2026-10.zim
+                stack_exchange/ai.stackexchange.com_en_all_2026-10.zim
+                stack_exchange/datascience.stackexchange.com_en_all_2026-10.zim
+                gutenberg/gutenberg_en_all_2025-11.zim
+                zimit/gotquestions.org_en_all_2026-07.zim
+                zimit/privacydefence.org_en_opsecbible_2026-09.zim
+                gutenberg/gutenberg_de_all_2026-01.zim
+                gutenberg/gutenberg_en_lcc-pr_2026-03.zim
+                gutenberg/gutenberg_en_lcc-ps_2026-03.zim
           command: ["/bin/sh", "-ec"]
           args:
             - |
