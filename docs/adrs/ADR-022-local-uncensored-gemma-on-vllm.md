@@ -84,7 +84,9 @@ small local models slow on the laptop) and `web_search: false` (would send every
 itself still gets a search.
 
 > **Amended 2026-11-24:** web search switched **on** for `local-uncensored` at Tom's request
-> (`web_search: true`). Prompts now go to Exa like every other model's; builtin tools stay off.
+> (`web_search: true`). Builtin tools stay off. Its chats start with the search toggle **off**
+> (`defaultFeatureIds: []`, while every other model starts on), so prompts only go to Exa when
+> switched on per chat.
 
 ### 6. Same pass: Open WebUI and the CPU Ollama to current releases
 

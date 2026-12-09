@@ -34,7 +34,9 @@
     "defaultFeatureIds [web_search] starts the chat with the web search toggle ON, per model.",
     "It replaced the admin default DEFAULT_INTERFACE_SETTINGS {webSearch: always}: with 'always'",
     "the frontend searches regardless of the toggle (Chat.svelte webSearchActive =",
-    "toggle || always), so switching search off in a chat did nothing."
+    "toggle || always), so switching search off in a chat did nothing.",
+    "local-uncensored overrides it with meta.defaultFeatureIds [] (2026-11-24): its chats start",
+    "with web search OFF, so prompts stay local unless the toggle is switched on."
   ],
   "connections": {
     "ollama": {
@@ -143,10 +145,13 @@
         },
         {
           "id": "local-uncensored",
-          "why": "Gemma 4 12B abliterated on vLLM (gpu-mode gemma only), no fallback, Exa web search on (ADR-022)",
+          "why": "Gemma 4 12B abliterated on vLLM (gpu-mode gemma only), no fallback; web search available, starts off (ADR-022)",
           "capabilities": {
             "builtin_tools": false,
             "web_search": true
+          },
+          "meta": {
+            "defaultFeatureIds": []
           }
         }
       ],

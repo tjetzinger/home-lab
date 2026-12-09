@@ -131,12 +131,13 @@ if [[ "$VERIFY_ONLY" != true ]]; then
   # forced web-search path in middleware.py is skipped. /models/import is a batch
   # upsert, so this both creates missing records and updates existing ones.
   # A keep entry may override per model (ADR-022): `capabilities` lands in
-  # meta.capabilities, `params` is merged over the shared model_params.
+  # meta.capabilities, `params` is merged over the shared model_params, and `meta`
+  # over the shared model_meta.
   if [[ "$(jq 'length' <<<"$MODEL_PARAMS")" -gt 0 ]]; then
     echo "Applying model params..."
     import_payload="$(jq -c --argjson params "$MODEL_PARAMS" --argjson meta "$MODEL_META" \
       '{models: [.connections[].keep[] | {id: .id, name: .id, base_model_id: null,
-                                          meta: ({description: .why} + $meta
+                                          meta: ({description: .why} + $meta + (.meta // {})
                                                  + (if .capabilities then {capabilities: .capabilities} else {} end)),
                                           params: ($params + (.params // {}))}]}' "$MANIFEST")"
     check "import model params" "$(in_pod POST /api/v1/models/import "$import_payload")"
@@ -235,22 +236,22 @@ if [[ "$(jq 'length' <<<"$MODEL_META")" -gt 0 ]]; then
   bad="$(kubectl --context "$CONTEXT" exec -n "$NAMESPACE" "$POD" -c open-webui -- \
     python3 -c "
 import json, sqlite3, sys
-want = json.loads(sys.argv[1])
-ids = json.loads(sys.argv[2])
+wants = json.loads(sys.argv[1])
 db = sqlite3.connect('/app/backend/data/webui.db')
 bad = []
-for i in ids:
+for i, want in wants.items():
     row = db.execute('select meta from model where id = ?', (i,)).fetchone()
     meta = (json.loads(row[0] or '{}') or {}) if row else {}
     if any(meta.get(k) != v for k, v in want.items()):
         bad.append(i)
 print(' '.join(bad))
-" "$MODEL_META" "$(jq -c '[.connections[].keep[].id]' "$MANIFEST")")"
+" "$(jq -c --argjson m "$MODEL_META" '[.connections[].keep[] | {(.id): ($m + (.meta // {}))}] | add' "$MANIFEST")")"
   if [[ -n "$bad" ]]; then
     echo "ERROR: model_meta not stored on: $bad" >&2
     exit 4
   fi
-  echo "  model_meta: $MODEL_META on all kept models"
+  overrides="$(jq -r '[.connections[].keep[] | select(.meta) | "\(.id)=\(.meta | tojson)"] | join(", ")' "$MANIFEST")"
+  echo "  model_meta: $MODEL_META on all kept models${overrides:+, except $overrides}"
 fi
 
 echo "Model curation applied and verified ($(jq '[.connections[].keep[]] | length' "$MANIFEST") models visible)."

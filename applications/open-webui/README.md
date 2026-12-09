@@ -114,7 +114,7 @@ Open-WebUI draws models from **two independent connections**:
 | `cloud-docs` | LiteLLM | `nemotron-3-super` + automatic fallback chain |
 | `cloud-fast` | LiteLLM | `deepseek-v4.1-flash` + automatic fallback chain |
 | `cloud-smart` | LiteLLM | `kimi-k3` + automatic fallback chain (**default model**) |
-| `local-uncensored` | LiteLLM | Gemma 4 12B abliterated on vLLM. Works only in `gpu-mode gemma`. No fallback, no builtin tools; Exa web search on like the other models (ADR-022) |
+| `local-uncensored` | LiteLLM | Gemma 4 12B abliterated on vLLM. Works only in `gpu-mode gemma`. No fallback, no builtin tools; Exa web search available but starts off (ADR-022) |
 
 **Fallback Chain (LiteLLM aliases only):** Ollama Pro cloud → vLLM (GPU) → Ollama (CPU).
 `local-uncensored` is outside every chain: it never stands in for a cloud alias, and nothing stands in for it.
@@ -156,7 +156,9 @@ webSearchActive = enable_web_search && permission &&
 switched off still searched Exa — noticed when `local-uncensored` searched with search "off".
 
 Default-on now comes from each model: `meta.defaultFeatureIds = ["web_search"]` (`Chat.svelte:1397`).
-A new chat starts with the toggle **on**, and switching it off really stops the search. It is set for
+A new chat starts with the toggle **on**, and switching it off really stops the search.
+`local-uncensored` overrides it with `defaultFeatureIds: []` (a keep entry's `meta`): Gemma chats
+start with search **off** and only search when the toggle is switched on. It is set for
 every kept model by [`apply-model-curation.sh`](../../scripts/open-webui/apply-model-curation.sh) from
 the `model_meta` block in [`model-curation.json`](model-curation.json), and verified from SQLite.
 
