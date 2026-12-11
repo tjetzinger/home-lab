@@ -5,11 +5,9 @@
 # auto-update cannot refresh it: this CronJob is the only thing that keeps it current.
 #
 # Rotation: the library keeps only the newest crawl. After a good crawl the new ZIM goes in, every
-# older huggingface_huihui-ai_* ZIM goes out, and the zimi Deployment restarts. A failed crawl
-# changes nothing: the old ZIM stays.
-# Why a restart and not POST /manage/refresh: refresh re-scans only the web app. The mcpo
-# container's zimi-mcp loads the library once at start, so without a restart Open WebUI keeps
-# searching the deleted file. The Job's ServiceAccount may patch only deployment/zimi in docs.
+# older huggingface_huihui-ai_* ZIM goes out. A failed crawl changes nothing: the old ZIM stays.
+# Open WebUI sees the new ZIM after the next Zimi restart: zimi-library-watch (daily 05:30) does
+# that once the library changed and no Zimi download is running.
 #
 # Scope: only huggingface.co/huihui-ai pages. File views, commits, discussions and listing filters
 # are excluded: weights never enter the ZIM (the weights mirror is applications/model-mirror/).
@@ -19,7 +17,7 @@
 # without the local-app copies expect ~480 pages and ~1.5 hours.
 #
 # Two containers: zimit crawls as root into the scratch PVC (initContainer), then a small
-# container running as the library owner (1000) moves the ZIM into /zims and restarts Zimi.
+# container running as the library owner (1000) moves the ZIM into /zims.
 # Both PVCs are ReadWriteOnce; that works because Zimi and this Job share k3s-nas-worker.
 #
 # Run now instead of waiting:
@@ -40,52 +38,6 @@ spec:
   resources:
     requests:
       storage: 10Gi
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: zimit-huihui
-  namespace: docs
-  labels:
-    app.kubernetes.io/name: zimi
-    app.kubernetes.io/instance: zimi-zimit-huihui
-    app.kubernetes.io/part-of: home-lab
-    app.kubernetes.io/managed-by: kubectl
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: zimit-huihui-restart-zimi
-  namespace: docs
-  labels:
-    app.kubernetes.io/name: zimi
-    app.kubernetes.io/instance: zimi-zimit-huihui
-    app.kubernetes.io/part-of: home-lab
-    app.kubernetes.io/managed-by: kubectl
-rules:
-  - apiGroups: ["apps"]
-    resources: ["deployments"]
-    resourceNames: ["zimi"]
-    verbs: ["get", "patch"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: zimit-huihui-restart-zimi
-  namespace: docs
-  labels:
-    app.kubernetes.io/name: zimi
-    app.kubernetes.io/instance: zimi-zimit-huihui
-    app.kubernetes.io/part-of: home-lab
-    app.kubernetes.io/managed-by: kubectl
-subjects:
-  - kind: ServiceAccount
-    name: zimit-huihui
-    namespace: docs
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: zimit-huihui-restart-zimi
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -116,7 +68,6 @@ spec:
         spec:
           restartPolicy: Never
           enableServiceLinks: false
-          serviceAccountName: zimit-huihui
           nodeSelector:
             kubernetes.io/hostname: k3s-nas-worker
           tolerations:
@@ -176,14 +127,6 @@ spec:
                   for old in /zims/huggingface_huihui-ai_*.zim; do
                     [ "$old" = "/zims/$name" ] || { echo "removing $(basename "$old")"; rm -f "$old"; }
                   done
-                  # kubectl rollout restart, done by hand: the curl image has no kubectl
-                  sa=/var/run/secrets/kubernetes.io/serviceaccount
-                  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-                  curl -sS --fail --max-time 60 -o /dev/null -w "restart zimi: HTTP %{http_code}\n" \
-                    --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
-                    -X PATCH -H "Content-Type: application/strategic-merge-patch+json" \
-                    -d "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"kubectl.kubernetes.io/restartedAt\":\"$now\"}}}}}" \
-                    "https://kubernetes.default.svc/apis/apps/v1/namespaces/docs/deployments/zimi"
               resources:
                 requests:
                   cpu: 50m

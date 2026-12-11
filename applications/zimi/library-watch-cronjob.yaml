@@ -1,0 +1,181 @@
+# Zimi library watch: restart Zimi when the library changed
+# zimi-mcp in the mcpo container (what Open WebUI searches) loads the library once at start. It does
+# not see a ZIM that Zimi's auto-update replaced, one added through Manage, or one placed by a Job
+# (zimit-huihui, zimi-download) until the Deployment restarts. Worse, it keeps the replaced file
+# open, so a deleted dump (127GB for English Wikipedia) holds its NFS space until then.
+# POST /manage/refresh does not help: it re-scans only the web app.
+#
+# Daily, this Job compares the newest .zim mtime in /zims (and one subfolder level, like Zimi's own
+# scan) with the Deployment's last restart (kubectl.kubernetes.io/restartedAt). Newer ZIM -> restart.
+# It never restarts while Zimi has a download running or queued: a restart would kill it.
+#
+# The ServiceAccount may get and patch only deployment/zimi in docs.
+# Run now:  kubectl create job zimi-library-watch-manual --from=cronjob/zimi-library-watch -n docs
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: zimi-library-watch
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-library-watch
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: zimi-restart
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-library-watch
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["zimi"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zimi-library-watch
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-library-watch
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+subjects:
+  - kind: ServiceAccount
+    name: zimi-library-watch
+    namespace: docs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: zimi-restart
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: zimi-library-watch
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-library-watch
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  schedule: "30 5 * * *"  # daily 05:30; the huihui crawl (3rd, from 02:00) lands before it
+  timeZone: Europe/Berlin
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: zimi
+            app.kubernetes.io/instance: zimi-library-watch
+            app.kubernetes.io/part-of: home-lab
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          serviceAccountName: zimi-library-watch
+          nodeSelector:
+            kubernetes.io/hostname: k3s-nas-worker
+          tolerations:
+            - key: workload-type
+              operator: Equal
+              value: lightweight
+              effect: NoSchedule
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+          containers:
+            - name: watch
+              image: python:3.13-slim
+              env:
+                - name: ZIMI_MANAGE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: zimi-secrets
+                      key: ZIMI_MANAGE_PASSWORD
+              command: ["python3", "-I", "-c"]
+              args:
+                - |
+                  import json, os, ssl, sys, urllib.request
+                  from datetime import datetime, timezone
+
+                  SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+                  DEPLOY = "https://kubernetes.default.svc/apis/apps/v1/namespaces/docs/deployments/zimi"
+                  ANNOTATION = "kubectl.kubernetes.io/restartedAt"
+
+                  def zimi_downloads():
+                      req = urllib.request.Request(
+                          "http://zimi.docs.svc.cluster.local/manage/downloads",
+                          headers={"Authorization": "Bearer " + os.environ["ZIMI_MANAGE_PASSWORD"]})
+                      with urllib.request.urlopen(req, timeout=60) as r:
+                          return json.load(r)["downloads"]
+
+                  def kube(method, body=None):
+                      token = open(f"{SA}/token").read()
+                      req = urllib.request.Request(DEPLOY, method=method,
+                          data=json.dumps(body).encode() if body else None,
+                          headers={"Authorization": f"Bearer {token}",
+                                   "Content-Type": "application/strategic-merge-patch+json"})
+                      ctx = ssl.create_default_context(cafile=f"{SA}/ca.crt")
+                      with urllib.request.urlopen(req, timeout=60, context=ctx) as r:
+                          return json.load(r)
+
+                  def newest_zim():
+                      newest = (0.0, "")
+                      for entry in os.scandir("/zims"):
+                          dirs = [entry.path] if entry.is_dir() and not entry.name.startswith((".", "@")) else []
+                          files = [entry] if entry.name.endswith(".zim") else []
+                          for d in dirs:
+                              files += [e for e in os.scandir(d) if e.name.endswith(".zim")]
+                          for f in files:
+                              newest = max(newest, (f.stat().st_mtime, f.name))
+                      return newest
+
+                  busy = [d.get("filename") or d.get("name") or d.get("id")
+                          for d in zimi_downloads() if not d.get("done")]
+                  if busy:
+                      print(f"Zimi download running or queued, no restart: {busy}")
+                      sys.exit(0)
+
+                  mtime, name = newest_zim()
+                  annotations = kube("GET")["spec"]["template"]["metadata"].get("annotations") or {}
+                  restarted = annotations.get(ANNOTATION)
+                  restarted_ts = datetime.fromisoformat(restarted.replace("Z", "+00:00")).timestamp() if restarted else 0
+                  changed = datetime.fromtimestamp(mtime, timezone.utc).isoformat(timespec="seconds")
+                  print(f"newest ZIM: {name} ({changed}); last restart: {restarted or 'never'}")
+                  if int(mtime) <= restarted_ts:  # whole seconds: restartedAt has no fraction
+                      print("library unchanged since last restart")
+                      sys.exit(0)
+
+                  now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                  kube("PATCH", {"spec": {"template": {"metadata": {"annotations": {ANNOTATION: now}}}}})
+                  print(f"restarted deployment/zimi at {now}")
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 128Mi
+              volumeMounts:
+                - name: library
+                  mountPath: /zims
+                  readOnly: true
+          volumes:
+            - name: library
+              persistentVolumeClaim:
+                claimName: zimi-library
