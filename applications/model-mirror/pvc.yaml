@@ -1,7 +1,8 @@
 # Model mirror volume
 # Holds an offline copy of the Hugging Face model repos listed in cronjob.yaml: weights, config,
 # tokenizer and the README.md model card. One folder per repo: /models/<owner>/<repo>.
-# 100Gi leaves room for ~10 models of the 12GB-GPU class (7-9GB each at 4-bit AWQ).
+# 150Gi: 2 pinned models (~17GB) + a rotation of up to 4 x 25GB. The nfs-client provisioner does
+# not enforce it; the Synology volume is the real limit.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -18,4 +19,4 @@ spec:
   storageClassName: nfs-client
   resources:
     requests:
-      storage: 100Gi
+      storage: 150Gi

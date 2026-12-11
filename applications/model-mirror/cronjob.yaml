@@ -1,14 +1,23 @@
 # Model mirror CronJob
-# Keeps an offline copy of chosen Hugging Face model repos on the Synology, so a model survives
-# the GPU worker's disk, a deleted repo, or no internet. Each repo lands complete in
+# Keeps an offline copy of Hugging Face model repos on the Synology, so a model survives the GPU
+# worker's disk, a deleted repo, or no internet. Each repo lands complete in
 # /models/<owner>/<repo>: weights, tokenizer, chat template and the README.md model card.
 #
-# `hf download --local-dir` keeps metadata in <repo>/.cache/huggingface/, so a weekly re-run
+# Two kinds of models:
+# - PINNED: always kept, hand-picked (the ones vLLM serves or may serve).
+# - Rotation: every run picks the ROTATE_COUNT newest ROTATE_AUTHOR repos that are not GGUF, not
+#   gated and at most ROTATE_MAX_GB. A repo that drops out of that set is deleted from
+#   /models/<ROTATE_AUTHOR>/. GGUF repos are skipped because they hold every quantisation level
+#   (22GB to 1.5TB each for huihui-ai); full-size repos past the cap would fill the NAS.
+#   Rotated models are unvetted: whatever huihui-ai publishes lands here automatically.
+# Pruning is skipped when the listing or any download failed, so a bad run never leaves fewer
+# complete models than before.
+#
+# snapshot_download(local_dir=...) keeps metadata in <repo>/.cache/huggingface/, so a weekly re-run
 # fetches only files that changed upstream. An unchanged repo costs a few API calls.
 #
 # Runs on k3s-nas-worker, so the data goes internet -> NAS VM -> Synology without a second LAN hop.
 #
-# To add a model: add "owner/repo" to MODELS (one per line, no comments inside the list).
 # Run now instead of waiting for Sunday:
 #   kubectl create job model-mirror-manual --from=cronjob/model-mirror -n ml
 apiVersion: batch/v1
@@ -61,33 +70,86 @@ spec:
                   value: "1"
                 - name: HUB_VERSION
                   value: "2.7.0"
-                # "owner/repo", one per line. Picks for the 12GB RTX 3060 (ADR-022):
-                # the Gemma 4 12B abliterated model vLLM serves in gpu-mode gemma, and the
-                # Qwen 3.5 9B abliterated candidate (unvetted uploader, not yet served).
-                - name: MODELS
+                # "owner/repo", one per line, no comments inside the list. Picks for the 12GB
+                # RTX 3060 (ADR-022): the Gemma 4 12B abliterated model vLLM serves in gpu-mode
+                # gemma, and the Qwen 3.5 9B abliterated candidate (unvetted uploader, not served).
+                - name: PINNED
                   value: |
                     nicklas373/Huihui-gemma-4-12B-it-abliterated-AWQ
                     nemozxy123/Huihui-Qwen3.5-9B-abliterated-AWQ-4bit
+                - name: ROTATE_AUTHOR
+                  value: huihui-ai
+                - name: ROTATE_COUNT
+                  value: "4"
+                - name: ROTATE_MAX_GB
+                  value: "25"
               command: ["/bin/sh", "-c"]
               args:
                 - |
-                  set -u
                   pip install --quiet --no-cache-dir --user --disable-pip-version-check --no-warn-script-location \
                     "huggingface_hub==${HUB_VERSION}" || exit 1
-                  export PATH="$HOME/.local/bin:$PATH"
-                  failed=""
-                  for repo in $MODELS; do
-                    echo "== $repo"
-                    if ! hf download "$repo" --local-dir "/models/$repo" --max-workers 2; then
-                      echo "!! $repo failed"
-                      failed="$failed $repo"
-                    fi
-                  done
-                  du -sh /models/*/* 2>/dev/null
-                  if [ -n "$failed" ]; then
-                    echo "Failed:$failed"
-                    exit 1
-                  fi
+                  exec python3 - <<'EOF'
+                  import os, shutil, subprocess, sys
+                  from huggingface_hub import HfApi, snapshot_download
+
+                  ROOT = "/models"
+                  PINNED = os.environ["PINNED"].split()
+                  AUTHOR = os.environ["ROTATE_AUTHOR"]
+                  COUNT = int(os.environ["ROTATE_COUNT"])
+                  MAX_GB = float(os.environ["ROTATE_MAX_GB"])
+                  api = HfApi()
+
+                  def size_gb(repo):
+                      info = api.model_info(repo, files_metadata=True)
+                      return sum(s.size or 0 for s in info.siblings) / 1e9
+
+                  def newest_small():
+                      picks = []
+                      for m in api.list_models(author=AUTHOR, sort="created_at", limit=100,
+                                               expand=["createdAt", "tags", "gated"]):
+                          if "gguf" in (m.tags or []) or m.id.lower().endswith("-gguf") or m.gated or m.id in PINNED:
+                              continue
+                          gb = size_gb(m.id)
+                          if gb > MAX_GB:
+                              print(f"   skip {m.id}: {gb:.1f} GB")
+                              continue
+                          print(f"   pick {m.id}: {gb:.1f} GB, created {m.created_at:%Y-%m-%d}")
+                          picks.append(m.id)
+                          if len(picks) == COUNT:
+                              break
+                      return picks
+
+                  print(f"== rotation: {COUNT} newest {AUTHOR} repos up to {MAX_GB:.0f} GB, no GGUF, not gated")
+                  try:
+                      rotated = newest_small()
+                  except Exception as e:
+                      rotated = None
+                      print(f"!! listing {AUTHOR} failed, rotation left as it is: {e}")
+
+                  failed = []
+                  for repo in PINNED + (rotated or []):
+                      print(f"== {repo}", flush=True)
+                      try:
+                          snapshot_download(repo, local_dir=f"{ROOT}/{repo}", max_workers=2)
+                      except Exception as e:
+                          print(f"!! {repo} failed: {e}")
+                          failed.append(repo)
+
+                  author_dir = f"{ROOT}/{AUTHOR}"
+                  if rotated is None or failed:
+                      print("== pruning skipped: listing or a download failed")
+                  elif os.path.isdir(author_dir):
+                      keep = {r.split("/", 1)[1] for r in PINNED + rotated if r.startswith(AUTHOR + "/")}
+                      for name in sorted(os.listdir(author_dir)):
+                          if name not in keep:
+                              print(f"== removing {AUTHOR}/{name} (dropped out of the rotation)")
+                              shutil.rmtree(f"{author_dir}/{name}")
+
+                  subprocess.run("du -sh /models/*/* 2>/dev/null", shell=True)
+                  if failed:
+                      print("Failed: " + " ".join(failed))
+                      sys.exit(1)
+                  EOF
               resources:
                 requests:
                   cpu: 200m
