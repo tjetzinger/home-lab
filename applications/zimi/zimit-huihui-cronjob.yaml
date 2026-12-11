@@ -1,0 +1,210 @@
+# huihui-ai model cards as a ZIM, re-crawled monthly
+# Crawls https://huggingface.co/huihui-ai with zimit (Browsertrix + warc2zim) into
+# huggingface_huihui-ai_<YYYY-MM>.zim, so the model cards of huihui-ai's abliterated models are
+# readable and searchable in Zimi and Open WebUI. Kiwix does not publish this ZIM, so Zimi's
+# auto-update cannot refresh it: this CronJob is the only thing that keeps it current.
+#
+# Rotation: the library keeps only the newest crawl. After a good crawl the new ZIM goes in, every
+# older huggingface_huihui-ai_* ZIM goes out, and the zimi Deployment restarts. A failed crawl
+# changes nothing: the old ZIM stays.
+# Why a restart and not POST /manage/refresh: refresh re-scans only the web app. The mcpo
+# container's zimi-mcp loads the library once at start, so without a restart Open WebUI keeps
+# searching the deleted file. The Job's ServiceAccount may patch only deployment/zimi in docs.
+#
+# Scope: only huggingface.co/huihui-ai pages. File views, commits, discussions and listing filters
+# are excluded: weights never enter the ZIM (the weights mirror is applications/model-mirror/).
+# Also excluded: ?local-app= ("use this model in Ollama/LM Studio/...") copies of every card,
+# 617 of 1098 pages in the first full crawl. Colab, Kaggle and reCAPTCHA iframes are blocked.
+# First full crawl (2026-12-11): 1098 pages, 308 model cards, 28.6MB, 3h25m on the NAS worker;
+# without the local-app copies expect ~480 pages and ~1.5 hours.
+#
+# Two containers: zimit crawls as root into the scratch PVC (initContainer), then a small
+# container running as the library owner (1000) moves the ZIM into /zims and restarts Zimi.
+# Both PVCs are ReadWriteOnce; that works because Zimi and this Job share k3s-nas-worker.
+#
+# Run now instead of waiting:
+#   kubectl create job zimit-huihui-manual --from=cronjob/zimit-huihui -n docs
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: zimit-work
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-zimit-work
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: nfs-client
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: zimit-huihui
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-zimit-huihui
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: zimit-huihui-restart-zimi
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-zimit-huihui
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["zimi"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zimit-huihui-restart-zimi
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-zimit-huihui
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+subjects:
+  - kind: ServiceAccount
+    name: zimit-huihui
+    namespace: docs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: zimit-huihui-restart-zimi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: zimit-huihui
+  namespace: docs
+  labels:
+    app.kubernetes.io/name: zimi
+    app.kubernetes.io/instance: zimi-zimit-huihui
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  schedule: "0 2 3 * *"  # 3rd of each month, 02:00
+  timeZone: Europe/Berlin
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0  # a retry would re-crawl from scratch; wait for next month or run by hand
+      activeDeadlineSeconds: 21600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: zimi
+            app.kubernetes.io/instance: zimi-zimit-huihui
+            app.kubernetes.io/part-of: home-lab
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          serviceAccountName: zimit-huihui
+          nodeSelector:
+            kubernetes.io/hostname: k3s-nas-worker
+          tolerations:
+            - key: workload-type
+              operator: Equal
+              value: lightweight
+              effect: NoSchedule
+          initContainers:
+            - name: crawl
+              image: ghcr.io/openzim/zimit:3.2.0
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -e
+                  rm -rf /output/* /output/.tmp* 2>/dev/null || true
+                  exec zimit \
+                    --seeds=https://huggingface.co/huihui-ai \
+                    --name=huggingface_huihui-ai \
+                    "--title=huihui-ai model cards" \
+                    "--description=Hugging Face model cards of huihui-ai's abliterated models" \
+                    '--scopeIncludeRx=^https://huggingface\.co/huihui-ai(/|\?|$)' \
+                    '--scopeExcludeRx=/(tree|blob|resolve|raw|commits|commit|discussions|settings|edit|upload|spaces|datasets)(/|\?|$)|\?(library|sort|search|local-app)=' \
+                    '--blockRules=(colab\.research\.google\.com|kaggle\.com|google\.com/recaptcha)' \
+                    --pageLimit=1500 \
+                    --workers=1 \
+                    --waitUntil=load \
+                    --output=/output
+              resources:
+                requests:
+                  cpu: 500m
+                  memory: 1Gi
+                limits:
+                  cpu: "2"
+                  memory: 3Gi
+              volumeMounts:
+                - name: work
+                  mountPath: /output
+                - name: dshm
+                  mountPath: /dev/shm
+          containers:
+            - name: publish
+              image: curlimages/curl:8.23.0
+              securityContext:
+                runAsUser: 1000
+                runAsGroup: 1000
+                runAsNonRoot: true
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  new=$(ls /output/huggingface_huihui-ai_*.zim 2>/dev/null | head -1)
+                  [ -n "$new" ] || { echo "no ZIM produced"; exit 1; }
+                  name=$(basename "$new")
+                  echo "new: $name ($(du -h "$new" | cut -f1))"
+                  cp "$new" "/zims/.$name.part"
+                  mv "/zims/.$name.part" "/zims/$name"
+                  for old in /zims/huggingface_huihui-ai_*.zim; do
+                    [ "$old" = "/zims/$name" ] || { echo "removing $(basename "$old")"; rm -f "$old"; }
+                  done
+                  # kubectl rollout restart, done by hand: the curl image has no kubectl
+                  sa=/var/run/secrets/kubernetes.io/serviceaccount
+                  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+                  curl -sS --fail --max-time 60 -o /dev/null -w "restart zimi: HTTP %{http_code}\n" \
+                    --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+                    -X PATCH -H "Content-Type: application/strategic-merge-patch+json" \
+                    -d "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"kubectl.kubernetes.io/restartedAt\":\"$now\"}}}}}" \
+                    "https://kubernetes.default.svc/apis/apps/v1/namespaces/docs/deployments/zimi"
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 128Mi
+              volumeMounts:
+                - name: work
+                  mountPath: /output
+                  readOnly: true
+                - name: library
+                  mountPath: /zims
+          volumes:
+            - name: work
+              persistentVolumeClaim:
+                claimName: zimit-work
+            - name: library
+              persistentVolumeClaim:
+                claimName: zimi-library
+            - name: dshm
+              emptyDir:
+                medium: Memory
+                sizeLimit: 1Gi

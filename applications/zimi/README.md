@@ -106,14 +106,26 @@ drop the subsets is not decided yet.
 
 Zimi also ships two built-in ZIMs (games, almanac).
 
+**Self-built: huihui-ai model cards.** `zimit-huihui-cronjob.yaml` crawls
+https://huggingface.co/huihui-ai with zimit on the 3rd of each month into
+`huggingface_huihui-ai_<YYYY-MM>.zim` (text of the model cards, no weights; those are in
+`applications/model-mirror/`). Kiwix does not publish it, so auto-update cannot refresh it and
+`FILES` cannot restore it: the CronJob is its only source. After a good crawl it keeps only the
+newest ZIM and restarts the `zimi` Deployment (its ServiceAccount may patch only that Deployment).
+`?local-app=` card copies and Colab/Kaggle/reCAPTCHA iframes are kept out of the crawl.
+
 **Updates are automatic.** Auto-update is on in Manage (`/config/auto_update.json`: daily,
 `wikipedia_de` skipped), and Zimi replaces a ZIM with the newest dump of the **same flavor**. That
 includes files the Job placed. So the dates on disk move ahead of `FILES`; the Job treats any dump of
 a ZIM as present and never downloads an older one over it. Zimi's own downloads are not checked
 against the published sha256 by this repo.
 
-**Adding a ZIM:** through Manage is fine (registered live, no restart). To keep the repo complete,
+**Adding a ZIM:** through Manage is fine (live in the web app at once; Open WebUI sees it after the
+next Zimi restart, see below). To keep the repo complete,
 also add it to `FILES`. A ZIM placed by the Job needs `kubectl rollout restart deployment/zimi -n docs`.
+`POST /manage/refresh` is not enough: it re-scans only the web app. The mcpo container's `zimi-mcp`
+(what Open WebUI searches) loads the library once at start and sees new or replaced files only
+after a restart.
 
 Space: the 300Gi PVC is a label; the NFS provisioner does not enforce it. While Zimi replaces the
 English Wikipedia, old and new dump coexist briefly (~255 GB for that one ZIM).
