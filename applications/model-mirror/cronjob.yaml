@@ -1,0 +1,104 @@
+# Model mirror CronJob
+# Keeps an offline copy of chosen Hugging Face model repos on the Synology, so a model survives
+# the GPU worker's disk, a deleted repo, or no internet. Each repo lands complete in
+# /models/<owner>/<repo>: weights, tokenizer, chat template and the README.md model card.
+#
+# `hf download --local-dir` keeps metadata in <repo>/.cache/huggingface/, so a weekly re-run
+# fetches only files that changed upstream. An unchanged repo costs a few API calls.
+#
+# Runs on k3s-nas-worker, so the data goes internet -> NAS VM -> Synology without a second LAN hop.
+#
+# To add a model: add "owner/repo" to MODELS (one per line, no comments inside the list).
+# Run now instead of waiting for Sunday:
+#   kubectl create job model-mirror-manual --from=cronjob/model-mirror -n ml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: model-mirror
+  namespace: ml
+  labels:
+    app.kubernetes.io/name: model-mirror
+    app.kubernetes.io/instance: model-mirror-sync
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  schedule: "0 4 * * 0"  # Sundays 04:00
+  timeZone: Europe/Berlin
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 2  # a retry resumes: finished files are skipped
+      activeDeadlineSeconds: 43200
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: model-mirror
+            app.kubernetes.io/instance: model-mirror-sync
+            app.kubernetes.io/part-of: home-lab
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          nodeSelector:
+            kubernetes.io/hostname: k3s-nas-worker
+          tolerations:
+            - key: workload-type
+              operator: Equal
+              value: lightweight
+              effect: NoSchedule
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+          containers:
+            - name: sync
+              image: python:3.13-slim
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: HF_HUB_DISABLE_TELEMETRY
+                  value: "1"
+                - name: HUB_VERSION
+                  value: "2.7.0"
+                # "owner/repo", one per line. Picks for the 12GB RTX 3060 (ADR-022):
+                # the Gemma 4 12B abliterated model vLLM serves in gpu-mode gemma, and the
+                # Qwen 3.5 9B abliterated candidate (unvetted uploader, not yet served).
+                - name: MODELS
+                  value: |
+                    nicklas373/Huihui-gemma-4-12B-it-abliterated-AWQ
+                    nemozxy123/Huihui-Qwen3.5-9B-abliterated-AWQ-4bit
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -u
+                  pip install --quiet --no-cache-dir --user --disable-pip-version-check --no-warn-script-location \
+                    "huggingface_hub==${HUB_VERSION}" || exit 1
+                  export PATH="$HOME/.local/bin:$PATH"
+                  failed=""
+                  for repo in $MODELS; do
+                    echo "== $repo"
+                    if ! hf download "$repo" --local-dir "/models/$repo" --max-workers 2; then
+                      echo "!! $repo failed"
+                      failed="$failed $repo"
+                    fi
+                  done
+                  du -sh /models/*/* 2>/dev/null
+                  if [ -n "$failed" ]; then
+                    echo "Failed:$failed"
+                    exit 1
+                  fi
+              resources:
+                requests:
+                  cpu: 200m
+                  memory: 256Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              volumeMounts:
+                - name: models
+                  mountPath: /models
+          volumes:
+            - name: models
+              persistentVolumeClaim:
+                claimName: model-mirror

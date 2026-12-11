@@ -1,0 +1,21 @@
+# Model mirror volume
+# Holds an offline copy of the Hugging Face model repos listed in cronjob.yaml: weights, config,
+# tokenizer and the README.md model card. One folder per repo: /models/<owner>/<repo>.
+# 100Gi leaves room for ~10 models of the 12GB-GPU class (7-9GB each at 4-bit AWQ).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-mirror
+  namespace: ml
+  labels:
+    app.kubernetes.io/name: model-mirror
+    app.kubernetes.io/instance: model-mirror-data
+    app.kubernetes.io/part-of: home-lab
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: nfs-client
+  resources:
+    requests:
+      storage: 100Gi
